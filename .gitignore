@@ -1,0 +1,34 @@
+# 本机 SDK、上游快照与构建产物。体积以 GB 计，且华为 SDK 不可再分发。
+# 取得方式见 README「构建」一节与 scripts/ 下各脚本的文档字符串。
+/sdk/
+/downloads/
+/build/
+
+# 由 scripts/fetch_sources.py 重建：上游 SDL 快照 + 六文件覆盖 + 三个本地补丁。
+/third_party/SDL/
+/third_party/openal-soft-*/
+
+# hvigor / ohpm / Gradle 产物
+/gdx-backend-sdl3/build/
+/host/.hvigor/
+/host/node_modules/
+/host/oh_modules/
+# hvigor 的 tarball 自带 bundledDependencies，npm 生成的锁与它自相矛盾
+# （bundled magic-string 0.30.13 vs 声明的 ^0.30.21），`npm ci` 会拒装，故不提交。
+/host/package-lock.json
+/host/entry/.cxx/
+/host/entry/build/
+/host/entry/libs/
+/host/entry/oh_modules/
+
+# 本机 SDK 路径，由构建脚本写入
+/host/local.properties
+
+__pycache__/
+*.pyc
+.gradle/
+
+# 编辑器
+.idea/
+.vscode/
+*.iml

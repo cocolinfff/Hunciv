@@ -1,0 +1,9 @@
+[submodule "unciv"]
+	path = unciv
+	url = https://github.com/yairm210/Unciv.git
+	# 补丁按设计注入工作树，submodule 常态是 dirty 的。
+	ignore = dirty
+[submodule "third_party/MindustryArkCore"]
+	path = third_party/MindustryArkCore
+	url = https://github.com/haohandc/MindustryArkCore.git
+	ignore = dirty

@@ -1,0 +1,16 @@
+# Patches and shell scripts must stay LF or `git apply` breaks on Windows.
+*.patch            text eol=lf
+gradlew            text eol=lf
+*.sh               text eol=lf
+runtime/sdl-patches/*.patch text eol=lf
+# Batch files need CRLF.
+*.bat              text eol=crlf
+
+# Upstream binaries and archives are not text.
+*.jar              binary
+*.so               binary
+*.hap              binary
+*.png              binary
+*.ogg              binary
+*.wav              binary
+*.ttf              binary
