@@ -1,0 +1,42 @@
+{
+  "apiType": "stageMode",
+  "buildOption": {
+    "externalNativeOptions": {
+      "path": "./../../runtime/cpp/CMakeLists.txt",
+      "arguments": "-DOHOS_ARCH=arm64-v8a",
+      "cppFlags": ""
+    },
+    "nativeLib": {
+      // HotSpot derives java.home from libjvm's own path and stats
+      // <java.home>/lib/modules before any -D option is parsed. The module image
+      // therefore has to keep its real name, so the default "**/*.so*" collector
+      // is not enough -- collectAllLibs switches it to "**/*".
+      "collectAllLibs": true,
+      "debugSymbol": {
+        // The game jar is a zip wearing a .so suffix. Running strip over it
+        // would corrupt the archive. Applies to every build mode, not just release.
+        "strip": false
+      },
+      "filter": {
+        // Link-time device for the anchor's DT_NEEDED, never loaded on the device.
+        "excludes": ["**/libjvm_soname_stub.so"]
+      }
+    }
+  },
+  "buildOptionSet": [
+    {
+      "name": "release",
+      "arkOptions": {
+        "obfuscation": {
+          "ruleOptions": {
+            "enable": false,
+            "files": ["./obfuscation-rules.txt"]
+          }
+        }
+      }
+    }
+  ],
+  "targets": [
+    { "name": "default" }
+  ]
+}

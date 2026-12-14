@@ -1,0 +1,26 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "Unciv 游戏宿主" },
+    { "name": "ability_desc", "value": "在应用沙箱内的 JVM 上运行 Unciv" },
+    { "name": "perm_exec_memory_reason", "value": "Java 运行时需要边玩边把游戏代码编译成原生指令。" },
+    { "name": "launch_stage_idle", "value": "准备中" },
+    { "name": "launch_stage_jvm", "value": "正在启动 Java 运行时" },
+    { "name": "launch_stage_game", "value": "正在加载 Unciv" },
+    { "name": "launch_failed_title", "value": "Unciv 未能启动" },
+    { "name": "launch_failed_hint", "value": "详细信息已写入应用 files 目录下的 stdout.log 与 stderr.log。" },
+    { "name": "launch_failed_close", "value": "关闭" },
+    { "name": "exit_code_1", "value": "JVM 锚库加载失败。" },
+    { "name": "exit_code_2", "value": "锚库里找不到 JNI_CreateJavaVM。" },
+    { "name": "exit_code_3", "value": "包内缺少 Java 模块镜像。" },
+    { "name": "exit_code_4", "value": "包内缺少时区数据库。" },
+    { "name": "exit_code_5", "value": "游戏 jar 缺失，或它不是一个 jar。" },
+    { "name": "exit_code_6", "value": "JVM 拒绝启动。被拒的选项见 stderr.log。" },
+    { "name": "exit_code_7", "value": "取不到应用沙箱目录。" },
+    { "name": "exit_code_8", "value": "启动计划没有送到 native 引导层。" },
+    { "name": "exit_code_9", "value": "HarmonyLauncher 不在 classpath 上。" },
+    { "name": "exit_code_10", "value": "HarmonyLauncher 没有 main(String[]) 入口。" },
+    { "name": "exit_code_11", "value": "参数数组建不出来。" },
+    { "name": "exit_code_12", "value": "Unciv 启动时抛了异常。见 stdout.log。" },
+    { "name": "exit_code_stalled", "value": "进程在 JVM 报出任何结果之前就停了。通常是 JNI_CreateJavaVM 内的 SIGILL。" }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "Unciv game host" },
+    { "name": "ability_desc", "value": "Runs Unciv on a JVM inside the application sandbox" },
+    { "name": "perm_exec_memory_reason", "value": "The Java runtime compiles game code to native instructions while playing." },
+    { "name": "launch_stage_idle", "value": "Preparing" },
+    { "name": "launch_stage_jvm", "value": "Starting the Java runtime" },
+    { "name": "launch_stage_game", "value": "Loading Unciv" },
+    { "name": "launch_failed_title", "value": "Unciv could not start" },
+    { "name": "launch_failed_hint", "value": "Details were written to stdout.log and stderr.log in the application files directory." },
+    { "name": "launch_failed_close", "value": "Close" },
+    { "name": "exit_code_1", "value": "The JVM anchor library could not be loaded." },
+    { "name": "exit_code_2", "value": "JNI_CreateJavaVM was not found in the anchor." },
+    { "name": "exit_code_3", "value": "The Java module image is missing from the package." },
+    { "name": "exit_code_4", "value": "The time zone database is missing from the package." },
+    { "name": "exit_code_5", "value": "The game jar is missing or is not a jar." },
+    { "name": "exit_code_6", "value": "The JVM refused to start. See stderr.log for the option it rejected." },
+    { "name": "exit_code_7", "value": "The application sandbox directories could not be resolved." },
+    { "name": "exit_code_8", "value": "No launch plan reached the native bootstrap." },
+    { "name": "exit_code_9", "value": "HarmonyLauncher is not on the classpath." },
+    { "name": "exit_code_10", "value": "HarmonyLauncher has no main(String[]) entry point." },
+    { "name": "exit_code_11", "value": "The argument array could not be created." },
+    { "name": "exit_code_12", "value": "Unciv threw while starting up. See stdout.log." },
+    { "name": "exit_code_stalled", "value": "The process stopped before the JVM reported anything. This is usually SIGILL inside JNI_CreateJavaVM." }
+  ]
+}

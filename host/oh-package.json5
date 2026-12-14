@@ -1,0 +1,8 @@
+{
+  "modelVersion": "6.0.1",
+  "name": "hunciv-host",
+  "version": "1.0.0",
+  "description": "Unciv HarmonyOS host: the ArkTS side of the JVM bootstrap",
+  "dependencies": {},
+  "devDependencies": {}
+}

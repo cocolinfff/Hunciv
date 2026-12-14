@@ -1,0 +1,12 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "Unciv game ability: SDL3 surface, JVM launch plan, file picker bridge",
+  "main": "",
+  "author": "",
+  "license": "MPL-2.0",
+  "dependencies": {
+    "libmain.so": "file:./src/main/cpp/types/libmain",
+    "libSDL3.so": "file:./src/main/cpp/types/libSDL3"
+  }
+}

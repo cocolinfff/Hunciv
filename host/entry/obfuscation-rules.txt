@@ -1,0 +1,23 @@
+# Obfuscation is off (see build-profile.json5). These rules are kept so that
+# turning it on later does not break the two things that must survive by name:
+# the NAPI module registration and the JNI entry points.
+-enable-property-obfuscation
+-enable-toplevel-obfuscation
+-keep-property-name
+  kind
+  id
+  name
+  mime
+  data
+  stage
+  exitCode
+  finished
+  valid
+  gameJar
+  modsDir
+  userHome
+  localeLang
+  localeCountry
+  mobile
+  execMemOk
+  extraOpts
