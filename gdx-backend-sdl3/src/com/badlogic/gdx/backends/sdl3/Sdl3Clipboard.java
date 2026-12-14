@@ -1,0 +1,41 @@
+/*******************************************************************************
+ * Copyright 2011 See AUTHORS file.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ ******************************************************************************/
+
+package com.badlogic.gdx.backends.sdl3;
+
+import org.lwjgl.sdl.SDLClipboard;
+
+import com.badlogic.gdx.utils.Clipboard;
+
+/** Derived from Lwjgl3Clipboard. SDL's clipboard is global and its OpenHarmony
+ * driver already talks to OH_Pasteboard, so no window handle is involved. */
+public class Sdl3Clipboard implements Clipboard {
+	@Override
+	public boolean hasContents () {
+		return SDLClipboard.SDL_HasClipboardText();
+	}
+
+	@Override
+	public String getContents () {
+		String contents = SDLClipboard.SDL_GetClipboardText();
+		return contents == null ? "" : contents;
+	}
+
+	@Override
+	public void setContents (String content) {
+		SDLClipboard.SDL_SetClipboardText(content == null ? "" : content);
+	}
+}
