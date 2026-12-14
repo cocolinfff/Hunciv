@@ -1,0 +1,14 @@
+--- a/src/video/openharmony/SDL_openharmonyvideo.h
++++ b/src/video/openharmony/SDL_openharmonyvideo.h
+@@ -31,7 +31,10 @@
+ extern void SDL_OpenHarmonyVideoSurfaceCreated(void *component, void *window);
+ 
+ // Get the app's current native window.
+-extern void SDL_OpenHarmonyGetNativeWindowPointers(void xcomponent, void window);
++// Hunciv fix: the published modified file declared these as `void`, which is not
++// valid C. The body assigns through them and the caller passes &voidxcomp, so
++// they are out-parameters of type void**.
++extern void SDL_OpenHarmonyGetNativeWindowPointers(void **xcomponent, void **window);
+ 
+ /*
+  * Cross-copy bridge.

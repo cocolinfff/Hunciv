@@ -1,0 +1,58 @@
+--- a/src/video/openharmony/SDL_openharmonyevents.c
++++ b/src/video/openharmony/SDL_openharmonyevents.c
+@@ -59,6 +59,28 @@ static SDL_Window *openharmony_window(void)
+     return OPENHARMONY_Window;
+ }
+ 
++/*
++ * Whether the per-event input logs should be emitted. Off unless the launcher
++ * asks for it: one line per pointer event costs an unbuffered stderr write plus
++ * a hilog mirror call, and a mouse at 120 Hz generates a hundred of those a
++ * second on the input path of the game.
++ *
++ * An environment variable rather than a compile-time switch because the two
++ * mappings of libSDL3.so share the environment but not their statics; the
++ * launcher's dev-log flag calls setenv() in main() before any window exists.
++ * Caching the negative answer is safe for the same reason -- no event can be
++ * dispatched before that setenv runs.
++ */
++static bool ohos_log_input_events(void)
++{
++    static int enabled = -1;
++    if (enabled < 0) {
++        const char *v = SDL_getenv("SDL_OHOS_LOG_INPUT");
++        enabled = (v && *v && SDL_strcmp(v, "0") != 0) ? 1 : 0;
++    }
++    return enabled != 0;
++}
++
+ 
+ /*
+  * Multi-touch diagnostic, and deliberately NOT one line per touch.
+@@ -502,12 +524,12 @@ void SDL_OpenHarmonyDispatchTouchEvent(void *component, void *window)
+ 
+     touch_probe_dump(&event);
+ 
+-#if 0
++    if (ohos_log_input_events()) {
+     SDL_Log("TOUCH EVENT! id=%d screenX=%f screenY=%f x=%f y=%f type=%d size=%f force=%f devid=%lld timestamp=%lld numpoints=%d", (int) event.id, event.screenX, event.screenY, event.x, event.y, (int) event.type, (float) event.size, event.force, (long long) event.deviceId, (long long) event.timeStamp, (int) event.numPoints);
+     for (int i = 0; i < event.numPoints; i++) {
+         SDL_Log("TOUCH POINT #%d: id=%d screenX=%f screenY=%f x=%f y=%f type=%d size=%f force=%f timestamp=%lld ispressed=%s", i, (int) event.touchPoints[i].id, event.touchPoints[i].screenX, event.touchPoints[i].screenY, event.touchPoints[i].x, event.touchPoints[i].y, (int) event.touchPoints[i].type, (float) event.touchPoints[i].size, event.touchPoints[i].force, (long long) event.touchPoints[i].timeStamp, event.touchPoints[i].isPressed ? "true" : "false");
+     }
+-#endif
++    }
+ 
+     SDL_EventType sdleventtype = SDL_EVENT_FIRST;
+     switch (event.type) {
+@@ -591,9 +613,9 @@ void SDL_OpenHarmonyDispatchMouseEvent(void *component, void *window)
+         return;  // oh well.
+     }
+ 
+-#if 1
++    if (ohos_log_input_events()) {
+     SDL_Log("MOUSE EVENT! screenX=%f screenY=%f x=%f y=%f timestamp=%lld action=%d button=0x%X", event.screenX, event.screenY, event.x, event.y, (long long) event.timestamp, (int) event.action, (unsigned int) event.button);
+-#endif
++    }
+ 
+     const SDL_MouseID mouseid = SDL_DEFAULT_MOUSE_ID;  // !!! FIXME: should this be SDL_GLOBAL_MOUSE_ID or SDL_DEFAULT_MOUSE_ID?
+     bool down = false;

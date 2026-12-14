@@ -1,0 +1,89 @@
+--- a/src/core/openharmony/SDL_openharmony.c
++++ b/src/core/openharmony/SDL_openharmony.c
+@@ -338,39 +338,59 @@
+     return device_orientation;
+ }
+ 
+-const char *SDL_GetOpenHarmonyInternalStoragePath(void)
++/* Hunciv fix: the published modified file dropped SDL_GetOpenHarmonyInternalCachePath
++ * entirely, so SDL_sysfilesystem.c could not link. Restored here on top of a shared
++ * helper. Upstream's own helper keeps one static cache for both callers, which lets
++ * whichever runs first answer for the other; the cache is passed in instead so each
++ * path keeps its own.
++ */
++typedef AbilityRuntime_ErrorCode (*GetOHPathFn)(char *buffer, int32_t bufferSize, int32_t *writeLength);
++
++static const char *GetOpenHarmonyPath(GetOHPathFn getpathfn, char **cache)
+ {
+-    static char *files_path = NULL;
+-    if (!files_path) {
+-        char *path = NULL;
+-        int32_t writelen = 0;
+-        size_t slen = 128;
+-        while (true) {
+-            void *ptr = SDL_realloc(path, slen + 1);  // +1 to save space for null terminator.
+-            if (!ptr) {
+-                SDL_free(path);
+-                return NULL;
+-            }
+-            path = (char *) ptr;
+-
+-            const AbilityRuntime_ErrorCode rc = OH_AbilityRuntime_ApplicationContextGetFilesDir(path, slen, &writelen);
+-            if (rc == ABILITY_RUNTIME_ERROR_CODE_NO_ERROR) {
+-                break;
+-            } else if (rc != ABILITY_RUNTIME_ERROR_CODE_PARAM_INVALID) {
+-                SDL_SetError("OH_AbilityRuntime_ApplicationContextGetFilesDir failed: %d", (int) rc);
+-                SDL_free(path);
+-                return NULL;
+-            }
+-            slen *= 2;  // try again with a bigger buffer.
++    if (*cache) {
++        return *cache;
++    }
++
++    char *path = NULL;
++    int32_t writelen = 0;
++    size_t slen = 128;
++    while (true) {
++        void *ptr = SDL_realloc(path, slen + 1);  // +1 to save space for null terminator.
++        if (!ptr) {
++            SDL_free(path);
++            return NULL;
+         }
++        path = (char *) ptr;
+ 
+-        files_path = (char *) SDL_realloc(path, SDL_strlen(path) + 1);  // shrink it down.
+-        if (!files_path) {
+-            files_path = path;  // oh well, _don't_ shrink it down...
++        const AbilityRuntime_ErrorCode rc = getpathfn(path, (int32_t) slen, &writelen);
++        if (rc == ABILITY_RUNTIME_ERROR_CODE_NO_ERROR) {
++            break;
++        } else if (rc != ABILITY_RUNTIME_ERROR_CODE_PARAM_INVALID) {
++            SDL_SetError("OH_AbilityRuntime_ApplicationContextGet*Dir failed: %d", (int) rc);
++            SDL_free(path);
++            return NULL;
+         }
++        slen *= 2;  // try again with a bigger buffer.
++    }
++
++    *cache = (char *) SDL_realloc(path, SDL_strlen(path) + 1);  // shrink it down.
++    if (!*cache) {
++        *cache = path;  // oh well, _don't_ shrink it down...
+     }
++    return *cache;
++}
+ 
+-    return files_path;
++const char *SDL_GetOpenHarmonyInternalStoragePath(void)
++{
++    static char *files_path = NULL;
++    return GetOpenHarmonyPath(OH_AbilityRuntime_ApplicationContextGetFilesDir, &files_path);
++}
++
++const char *SDL_GetOpenHarmonyInternalCachePath(void)
++{
++    static char *cache_path = NULL;
++    return GetOpenHarmonyPath(OH_AbilityRuntime_ApplicationContextGetCacheDir, &cache_path);
+ }
+ 
+ 
