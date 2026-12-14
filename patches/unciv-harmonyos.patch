@@ -1,0 +1,876 @@
+diff --git a/build.gradle.kts b/build.gradle.kts
+index 40a722b..ceb3826 100644
+--- a/build.gradle.kts
++++ b/build.gradle.kts
+@@ -134,6 +134,22 @@ project(":desktop") {
+     }
+ }
+ 
++if (providers.gradleProperty("harmonyos").isPresent) {
++    project(":harmonyos") {
++        apply(plugin = "kotlin")
++
++        dependencies {
++            "implementation"(project(":core"))
++            "implementation"(project(":gdx-backend-sdl3"))
++            "implementation"(rootProject.libs.coroutines.core)
++            "implementation"("com.badlogicgames.gdx:gdx-freetype:${rootProject.libs.versions.gdx.get()}")
++            "implementation"(rootProject.libs.gdx.tools) {
++                exclude("com.badlogicgames.gdx", "gdx-backend-lwjgl")
++            }
++        }
++    }
++}
++
+ // For server-side
+ project(":server") {
+     apply(plugin = "kotlin")
+diff --git a/harmonyos/build.gradle.kts b/harmonyos/build.gradle.kts
+new file mode 100644
+index 0000000..65d898a
+--- /dev/null
++++ b/harmonyos/build.gradle.kts
+@@ -0,0 +1,59 @@
++import com.unciv.build.BuildConfig
++import org.jetbrains.kotlin.gradle.dsl.JvmTarget
++
++plugins {
++    id("kotlin")
++}
++
++sourceSets {
++    main {
++        java.srcDir("src/")
++    }
++}
++
++kotlin {
++    compilerOptions {
++        jvmTarget = JvmTarget.JVM_1_8
++    }
++}
++
++java {
++    sourceCompatibility = JavaVersion.VERSION_21
++    targetCompatibility = JavaVersion.VERSION_1_8
++}
++
++val mainClassName = "com.unciv.app.harmonyos.HarmonyLauncher"
++val assetsDir = file("../android/assets")
++
++tasks.register<Jar>("dist") {
++    description = "Builds the Unciv jar the HarmonyOS bootstrap launches"
++    dependsOn(tasks.getByName("classes"))
++    // The sibling backend is a project dependency, so its jar has to be built before
++    // the closure below tries to expand it.
++    dependsOn(configurations.runtimeClasspath.get())
++
++    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
++
++    from(files(sourceSets.main.get().output.resourcesDir))
++    from(files(sourceSets.main.get().output.classesDirs))
++    from({
++        (
++            configurations.runtimeClasspath.get().resolve()
++            + configurations.compileClasspath.get().resolve()
++        ).map { if (it.isDirectory) it else zipTree(it) }
++    })
++    from(files(assetsDir))
++    exclude("mods", "SaveFiles", "MultiplayerFiles", "GameSettings.json", "lasterror.txt")
++
++    // The natives are shipped in the HAP's lib area, not inside the jar: the sandbox
++    // is writable but not executable, so an extracted copy could never be loaded.
++    exclude("**/*.so", "**/*.dll", "**/*.dylib", "**/*.jnilib")
++    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
++
++    archiveFileName.set("${BuildConfig.appName}-harmonyos.jar")
++
++    manifest {
++        // isRunFromJar() keys off Specification-Version being present.
++        attributes(mapOf("Main-Class" to mainClassName, "Specification-Version" to BuildConfig.appVersion))
++    }
++}
+\ No newline at end of file
+diff --git a/harmonyos/src/com/unciv/app/harmonyos/HarmonyAudio.kt b/harmonyos/src/com/unciv/app/harmonyos/HarmonyAudio.kt
+new file mode 100644
+index 0000000..3bcdb5d
+--- /dev/null
++++ b/harmonyos/src/com/unciv/app/harmonyos/HarmonyAudio.kt
+@@ -0,0 +1,40 @@
++package com.unciv.app.harmonyos
++
++import com.badlogic.gdx.Gdx
++import com.badlogic.gdx.audio.Music
++import com.badlogic.gdx.backends.sdl3.Sdl3Application
++import com.badlogic.gdx.backends.sdl3.Sdl3ApplicationConfiguration
++import com.badlogic.gdx.backends.sdl3.audio.OpenALSdl3Audio
++import com.badlogic.gdx.backends.sdl3.audio.OpenALMusic
++import com.badlogic.gdx.backends.sdl3.audio.Sdl3Audio
++
++/** Music decoders fail mid-stream, inside the app loop where the game cannot catch
++ *  them. Same arrangement as the desktop's HardenGdxAudio: the audio subclass reports
++ *  through callbacks that [com.unciv.ui.audio.MusicController] installs once it exists. */
++class HarmonyAudio(game: HarmonyGame, config: Sdl3ApplicationConfiguration) :
++    Sdl3Application(game, config) {
++
++    override fun createAudio(config: Sdl3ApplicationConfiguration?): Sdl3Audio = HardenedSdl3Audio()
++}
++
++class HardenedSdl3Audio : OpenALSdl3Audio() {
++    var updateCallback: (() -> Unit)? = null
++    var exceptionHandler: ((Throwable, Music) -> Unit)? = null
++
++    override fun update() {
++        if (noDevice) return
++        var i = 0
++        // Not a for loop: disposing a track removes it from the array we are walking.
++        while (i < music.size) {
++            val item: OpenALMusic = music[i]
++            try {
++                item.update()
++            } catch (ex: Throwable) {
++                item.dispose()
++                exceptionHandler?.invoke(ex, item)
++            }
++            i++
++        }
++        updateCallback?.invoke()
++    }
++}
+\ No newline at end of file
+diff --git a/harmonyos/src/com/unciv/app/harmonyos/HarmonyBridge.kt b/harmonyos/src/com/unciv/app/harmonyos/HarmonyBridge.kt
+new file mode 100644
+index 0000000..bd066c4
+--- /dev/null
++++ b/harmonyos/src/com/unciv/app/harmonyos/HarmonyBridge.kt
+@@ -0,0 +1,32 @@
++package com.unciv.app.harmonyos
++
++/** The JVM's only door to ArkTS. Implemented in libmain.so, which ArkTS has already
++ *  dlopen'd - NativeLoader loads it again so JNI binds these symbols to our classloader.
++ *
++ *  Every call here blocks the game thread while the ArkTS main thread runs a modal
++ *  picker, so there is never more than one operation in flight. */
++object HarmonyBridge {
++
++    /** A file the user picked, already read into memory. DocumentViewPicker hands out
++     *  `file://docs/...` URIs that only the ArkTS file API can open, so the transfer
++     *  happens on that side rather than through a path the JVM could stat. */
++    class PickedFile(@JvmField val location: String, @JvmField val data: ByteArray)
++
++    /** Shows the picker in select mode and reads the chosen file. Null when cancelled. */
++    @JvmStatic
++    external fun pickAndRead(): PickedFile?
++
++    /** Shows the picker in save mode. Returns the display location, or null when
++     *  cancelled. The chosen URI stays pending until [commitSave]. */
++    @JvmStatic
++    external fun pickSaveTarget(suggestedName: String, mimeType: String): String?
++
++    /** Writes to the URI chosen by the last [pickSaveTarget]. */
++    @JvmStatic
++    external fun commitSave(data: ByteArray): Boolean
++
++    /** Usable screen area in vp, as `[width, height]`. The XComponent fills the window,
++     *  so this is what a maximised window may occupy. */
++    @JvmStatic
++    external fun getScreenBounds(): IntArray
++}
+\ No newline at end of file
+diff --git a/harmonyos/src/com/unciv/app/harmonyos/HarmonyDisplay.kt b/harmonyos/src/com/unciv/app/harmonyos/HarmonyDisplay.kt
+new file mode 100644
+index 0000000..f2c02f0
+--- /dev/null
++++ b/harmonyos/src/com/unciv/app/harmonyos/HarmonyDisplay.kt
+@@ -0,0 +1,35 @@
++package com.unciv.app.harmonyos
++
++import com.badlogic.gdx.Gdx
++import com.unciv.models.metadata.GameSettings
++import com.unciv.models.translations.tr
++import com.unciv.utils.PlatformDisplay
++import com.unciv.utils.ScreenMode
++
++/** The XComponent is the surface and the ArkTS window owns its geometry, so there is
++ *  no size for the game to choose - only whether the surface covers the display. */
++enum class HarmonyScreenMode : ScreenMode {
++    Windowed {
++        override fun activate() {
++            // setWindowedMode is what leaves fullscreen; the size is the surface's own.
++            Gdx.graphics.setWindowedMode(Gdx.graphics.width, Gdx.graphics.height)
++        }
++    },
++    Fullscreen {
++        override fun activate() {
++            Gdx.graphics.setFullscreenMode(Gdx.graphics.displayMode)
++        }
++    };
++
++    override fun getId() = ordinal
++    override fun toString() = name.tr()
++    abstract fun activate()
++}
++
++class HarmonyDisplay : PlatformDisplay {
++    override fun getScreenModes() = HarmonyScreenMode.entries.associateBy { it.getId() }
++
++    override fun setScreenMode(id: Int, settings: GameSettings) {
++        HarmonyScreenMode.entries.getOrElse(id) { HarmonyScreenMode.Windowed }.activate()
++    }
++}
+\ No newline at end of file
+diff --git a/harmonyos/src/com/unciv/app/harmonyos/HarmonyFont.kt b/harmonyos/src/com/unciv/app/harmonyos/HarmonyFont.kt
+new file mode 100644
+index 0000000..4048fd6
+--- /dev/null
++++ b/harmonyos/src/com/unciv/app/harmonyos/HarmonyFont.kt
+@@ -0,0 +1,192 @@
++package com.unciv.app.harmonyos
++
++import com.badlogic.gdx.Gdx
++import com.badlogic.gdx.graphics.Pixmap
++import com.badlogic.gdx.graphics.g2d.freetype.FreeType
++import com.unciv.UncivGame
++import com.unciv.ui.components.fonts.FontFamilyData
++import com.unciv.ui.components.fonts.FontImplementation
++import com.unciv.ui.components.fonts.FontMetricsCommon
++import com.unciv.ui.components.fonts.Fonts
++import com.unciv.utils.Log
++import java.io.File
++
++/** gdx-freetype replacement for the AWT font path.
++ *
++ *  [com.unciv.ui.components.fonts.NativeBitmapFontData] takes the pixmap's width as the
++ *  glyph advance, so every pixmap is a full advance-wide, line-high cell with the glyph
++ *  blitted into it - not the tight bitmap FreeType hands back. */
++class HarmonyFont : FontImplementation {
++
++    private val library by lazy { FreeType.initFreeType() }
++
++    private var face: FreeType.Face? = null
++    private var fontSize = 0
++    private var ascent = 0
++    private var descent = 0
++    private var lineHeight = 0
++    private var leading = 0
++
++    private val systemFonts by lazy { scanSystemFonts() }
++    private val fallbackFaces = LinkedHashMap<String, FreeType.Face>()
++
++    override fun setFontFamily(fontFamilyData: FontFamilyData, size: Int) {
++        val file = resolveFontFile(fontFamilyData)
++        val newFace = try {
++            library.newFace(Gdx.files.absolute(file.absolutePath), 0)
++        } catch (ex: Exception) {
++            Log.error("Failed to load font ${file.name}, falling back to default", ex)
++            library.newFace(Gdx.files.absolute(defaultFontFile().absolutePath), 0)
++        }
++        newFace.setPixelSizes(0, size)
++
++        face?.dispose()
++        face = newFace
++        fontSize = size
++        readMetrics(newFace)
++    }
++
++    private fun readMetrics(target: FreeType.Face) {
++        val metrics = target.size.metrics
++        ascent = FreeType.toInt(metrics.ascender)
++        descent = -FreeType.toInt(metrics.descender)
++        lineHeight = FreeType.toInt(metrics.height)
++        if (lineHeight < ascent + descent) lineHeight = ascent + descent
++        leading = lineHeight - ascent - descent
++    }
++
++    override fun getFontSize() = fontSize
++
++    override fun getMetrics() = FontMetricsCommon(
++        ascent = ascent.toFloat(),
++        descent = descent.toFloat(),
++        height = lineHeight.toFloat(),
++        leading = leading.toFloat()
++    )
++
++    override fun getCharPixmap(symbolString: String): Pixmap {
++        val codePoints = symbolString.codePoints().toArray()
++        if (codePoints.isEmpty()) return blankCell()
++
++        val target = faceFor(codePoints[0]) ?: return blankCell()
++        target.setPixelSizes(0, fontSize)
++
++        // A combining sequence is drawn as one cell: the base sets the advance, the
++        // marks land at their own baseline-relative bearings, which is above it.
++        var width = advanceOf(target, codePoints[0])
++        val rendered = ArrayList<RenderedGlyph>()
++        for (codePoint in codePoints) {
++            val glyph = render(target, codePoint) ?: continue
++            rendered.add(glyph)
++            width = maxOf(width, glyph.left + glyph.width)
++        }
++        if (width <= 0) return blankCell()
++
++        val baseline = leading + ascent
++        val argb = IntArray(width * lineHeight)
++        for (glyph in rendered) {
++            val top = baseline - glyph.top
++            for (row in 0 until glyph.height) {
++                val y = top + row
++                if (y < 0 || y >= lineHeight) continue
++                for (column in 0 until glyph.width) {
++                    val x = glyph.left + column
++                    if (x < 0 || x >= width) continue
++                    val coverage = glyph.pixels[row * glyph.pitch + column].toInt() and 0xFF
++                    if (coverage == 0) continue
++                    val index = y * width + x
++                    val previous = argb[index] ushr 24
++                    if (coverage > previous) argb[index] = (coverage shl 24) or 0x00FFFFFF
++                }
++            }
++        }
++        return Fonts.pixmapFromArgb(width, lineHeight, argb)
++    }
++
++    private fun blankCell(): Pixmap {
++        val side = maxOf(fontSize, 1)
++        return Fonts.pixmapFromArgb(side, side, IntArray(side * side))
++    }
++
++    private class RenderedGlyph(
++        val width: Int, val height: Int, val pitch: Int,
++        val left: Int, val top: Int, val pixels: ByteArray
++    )
++
++    private fun render(target: FreeType.Face, codePoint: Int): RenderedGlyph? {
++        if (target.getCharIndex(codePoint) == 0) return null
++        if (!target.loadGlyph(target.getCharIndex(codePoint), FreeType.FT_LOAD_DEFAULT)) return null
++        val slot = target.glyph
++        if (!slot.renderGlyph(FreeType.FT_RENDER_MODE_NORMAL)) return null
++        val bitmap = slot.bitmap
++        val rows = bitmap.rows
++        val columns = bitmap.width
++        if (rows == 0 || columns == 0) return null
++        val buffer = bitmap.buffer
++        val pixels = ByteArray(rows * bitmap.pitch)
++        buffer.duplicate().get(pixels)
++        return RenderedGlyph(columns, rows, bitmap.pitch, slot.bitmapLeft, slot.bitmapTop, pixels)
++    }
++
++    private fun advanceOf(target: FreeType.Face, codePoint: Int): Int {
++        val index = target.getCharIndex(codePoint)
++        if (index == 0 || !target.loadGlyph(index, FreeType.FT_LOAD_DEFAULT)) return 0
++        return FreeType.toInt(target.glyph.metrics.horiAdvance)
++    }
++
++    /** The configured face when it covers the code point, else the first system font
++     *  that does. Cached faces stay at whatever size they were last used at and are
++     *  re-sized by the caller. */
++    private fun faceFor(codePoint: Int): FreeType.Face? {
++        val configured = face
++        if (configured != null && configured.getCharIndex(codePoint) != 0) return configured
++        for (cached in fallbackFaces.values)
++            if (cached.getCharIndex(codePoint) != 0) return cached
++        for (file in systemFonts) {
++            if (fallbackFaces.containsKey(file.absolutePath)) continue
++            val candidate = try {
++                library.newFace(Gdx.files.absolute(file.absolutePath), 0)
++            } catch (_: Exception) {
++                continue
++            }
++            if (candidate.getCharIndex(codePoint) != 0) {
++                fallbackFaces[file.absolutePath] = candidate
++                return candidate
++            }
++            candidate.dispose()
++        }
++        return configured
++    }
++
++    private fun resolveFontFile(fontFamilyData: FontFamilyData): File {
++        val modPath = fontFamilyData.filePath
++        if (modPath != null) {
++            val modFont = UncivGame.Current.files.getLocalFile(modPath).file()
++            if (modFont.isFile) return modFont
++        }
++        val named = systemFonts.firstOrNull { it.nameWithoutExtension == fontFamilyData.invariantName }
++        return named ?: defaultFontFile()
++    }
++
++    private fun defaultFontFile(): File =
++        systemFonts.firstOrNull { it.nameWithoutExtension.startsWith("HarmonyOS_Sans") }
++            ?: systemFonts.firstOrNull()
++            ?: throw IllegalStateException("No system font found in ${SYSTEM_FONT_DIRS.joinToString()}")
++
++    override fun getSystemFonts(): Sequence<FontFamilyData> = systemFonts.asSequence()
++        .map { FontFamilyData(it.nameWithoutExtension) }
++        .distinctBy { it.invariantName }
++
++    private fun scanSystemFonts(): List<File> = SYSTEM_FONT_DIRS.asSequence()
++        .map { File(it) }
++        .filter { it.isDirectory }
++        .flatMap { it.listFiles()?.asSequence() ?: emptySequence() }
++        .filter { it.isFile && it.extension.lowercase() in FONT_EXTENSIONS }
++        .sortedBy { it.name }
++        .toList()
++
++    private companion object {
++        val SYSTEM_FONT_DIRS = listOf("/system/fonts", "/system/font", "/data/fonts")
++        val FONT_EXTENSIONS = setOf("ttf", "otf", "ttc")
++    }
++}
+\ No newline at end of file
+diff --git a/harmonyos/src/com/unciv/app/harmonyos/HarmonyGame.kt b/harmonyos/src/com/unciv/app/harmonyos/HarmonyGame.kt
+new file mode 100644
+index 0000000..e3aa9a4
+--- /dev/null
++++ b/harmonyos/src/com/unciv/app/harmonyos/HarmonyGame.kt
+@@ -0,0 +1,13 @@
++package com.unciv.app.harmonyos
++
++import com.badlogic.gdx.Gdx
++import com.unciv.UncivGame
++
++class HarmonyGame(override var customDataDirectory: String?) : UncivGame() {
++
++    override fun installAudioHooks() {
++        val audio = Gdx.audio as? HardenedSdl3Audio ?: return
++        audio.updateCallback = musicController.getAudioLoopCallback()
++        audio.exceptionHandler = musicController.getAudioExceptionHandler()
++    }
++}
+\ No newline at end of file
+diff --git a/harmonyos/src/com/unciv/app/harmonyos/HarmonyLauncher.kt b/harmonyos/src/com/unciv/app/harmonyos/HarmonyLauncher.kt
+new file mode 100644
+index 0000000..3ecbad4
+--- /dev/null
++++ b/harmonyos/src/com/unciv/app/harmonyos/HarmonyLauncher.kt
+@@ -0,0 +1,70 @@
++package com.unciv.app.harmonyos
++
++import com.badlogic.gdx.Application.ApplicationType
++import com.badlogic.gdx.backends.sdl3.Sdl3ApplicationConfiguration
++import com.badlogic.gdx.files.FileHandle
++import com.badlogic.gdx.graphics.glutils.HdpiMode
++import com.unciv.json.json
++import com.unciv.logic.files.SETTINGS_FILE_NAME
++import com.unciv.logic.files.UncivFiles
++import com.unciv.models.metadata.GameSettings.ScreenSize
++import com.unciv.models.metadata.GameSettings.WindowState
++import com.unciv.ui.components.fonts.Fonts
++import com.unciv.utils.Display
++import com.unciv.utils.Log
++import java.io.File
++
++/** Entry point the native bootstrap calls reflectively.
++ *
++ *  Unlike the desktop launcher this must **return** rather than exit: the process belongs
++ *  to ArkTS, which still has to tear the ability down and acknowledge the exit. */
++object HarmonyLauncher {
++
++    @JvmStatic
++    fun main(args: Array<String>) {
++        Log.backend = HarmonyLogBackend()
++        Display.platform = HarmonyDisplay()
++        Fonts.fontImplementation = HarmonyFont()
++        UncivFiles.saverLoader = HarmonySaverLoader()
++        UncivFiles.preferExternalStorage = false
++
++        // The bootstrap points user.dir at the application-level filesDir.
++        val dataDirectory = System.getProperty("user.dir") ?: "."
++
++        // The built-in atlases ship pre-packed in the jar; only mods need packing here.
++        ImagePacker.packImages(isRunFromJAR = true, dataDirectory = dataDirectory)
++
++        val config = Sdl3ApplicationConfiguration()
++        config.setTitle("Unciv")
++        config.setHdpiMode(HdpiMode.Logical)
++
++        // Unciv never turns continuous rendering off, so a missing cap means pacing
++        // on vsync alone -- static menus redraw at the panel's refresh rate.
++        config.setForegroundFPS(60)
++
++        // Minimized already pauses; losing focus did not, and an unfocused game
++        // has nothing to show. Focus returns through the same window-event path.
++        config.setPauseWhenLostFocus(true)
++
++        // A 2in1 in tablet mode wants the touch input and UI scaling paths.
++        val mobile = System.getProperty("unciv.mobile").toBoolean()
++        config.setApplicationType(if (mobile) ApplicationType.Android else ApplicationType.Desktop, 0)
++
++        val bounds = HarmonyBridge.getScreenBounds()
++        val maximumWidth = bounds.getOrElse(0) { 1280 }
++        val maximumHeight = bounds.getOrElse(1) { 720 }
++
++        val settings = UncivFiles.getSettingsForPlatformLaunchers(dataDirectory)
++        if (settings.isFreshlyCreated) {
++            settings.screenSize = ScreenSize.Large
++            settings.windowState = WindowState(maximumWidth, maximumHeight)
++            FileHandle(dataDirectory + File.separator + SETTINGS_FILE_NAME)
++                .writeString(json().toJson(settings), false, Charsets.UTF_8.name())
++        }
++
++        val windowState = settings.windowState.coerceIn(maximumWidth, maximumHeight)
++        config.setWindowedMode(windowState.width, windowState.height)
++
++        HarmonyAudio(HarmonyGame(dataDirectory), config)
++    }
++}
+\ No newline at end of file
+diff --git a/harmonyos/src/com/unciv/app/harmonyos/HarmonyLogBackend.kt b/harmonyos/src/com/unciv/app/harmonyos/HarmonyLogBackend.kt
+new file mode 100644
+index 0000000..ba7db7d
+--- /dev/null
++++ b/harmonyos/src/com/unciv/app/harmonyos/HarmonyLogBackend.kt
+@@ -0,0 +1,62 @@
++package com.unciv.app.harmonyos
++
++import com.badlogic.gdx.Gdx
++import com.unciv.utils.DefaultLogBackend
++import java.nio.charset.Charset
++
++/** stdout and stderr are redirected into the sandbox by the bootstrap, so the default
++ *  println backend is already the right sink - only the release flag and the crash
++ *  report's system block differ from the desktop's. */
++class HarmonyLogBackend : DefaultLogBackend() {
++
++    private val release =
++        System.getProperty("kotlinx.coroutines.debug") == null
++            && System.getProperty("kotlinx.coroutines.debug.enable.creation.stack.trace") == null
++            && System.getProperty("noLog") == null
++            && System.getProperty("onlyLog") == null
++            && assertionsDisabled()
++
++    private fun assertionsDisabled() =
++        try {
++            assert(false)
++            true
++        } catch (_: AssertionError) {
++            false
++        }
++
++    override fun isRelease() = release
++
++    override fun getSystemInfo() = buildString(256) {
++        append("OS: HarmonyOS")
++        val device = System.getProperty("unciv.device")
++        if (device != null) append(" (").append(device).append(')')
++        appendLine()
++
++        val javaVendor = System.getProperty("java.vendor")
++        if (javaVendor != null) {
++            val specVersion = System.getProperty("java.specification.version") ?: "?"
++            val detailVersion = System.getProperty("java.vm.version")
++                ?: System.getProperty("java.runtime.version")
++                ?: "unknown"
++            append("Java: ").append(javaVendor).append(' ').append(specVersion)
++                .append(" (").append(detailVersion).appendLine(")")
++        }
++
++        append("\tRunning from: harmonyos hap").appendLine()
++        append("\tInput mode: ").appendLine(System.getProperty("unciv.mobile") ?: "desktop")
++
++        val maxMemory = try {
++            Runtime.getRuntime().maxMemory() / 1024 / 1024
++        } catch (_: Throwable) {
++            -1L
++        }
++        if (maxMemory > 0) append("\tMax Memory: ").append(maxMemory).appendLine(" MB")
++
++        if (Gdx.graphics != null) {
++            append("GL: ").append(Gdx.graphics.glVersion.versionString)
++                .append(" / ").appendLine(Gdx.graphics.glVersion.rendererString)
++        }
++
++        append("System default encoding: ").appendLine(Charset.defaultCharset().name())
++    }
++}
+\ No newline at end of file
+diff --git a/harmonyos/src/com/unciv/app/harmonyos/HarmonySaverLoader.kt b/harmonyos/src/com/unciv/app/harmonyos/HarmonySaverLoader.kt
+new file mode 100644
+index 0000000..3560a57
+--- /dev/null
++++ b/harmonyos/src/com/unciv/app/harmonyos/HarmonySaverLoader.kt
+@@ -0,0 +1,58 @@
++package com.unciv.app.harmonyos
++
++import com.unciv.logic.files.PlatformSaverLoader
++import java.io.ByteArrayInputStream
++import java.io.ByteArrayOutputStream
++import java.io.IOException
++import java.io.InputStream
++import java.io.OutputStream
++
++class HarmonySaverLoader : PlatformSaverLoader {
++
++    override fun requestSaveLocation(
++        suggestedLocation: String,
++        mimeType: String,
++        onLocationChosen: (stream: OutputStream, location: String) -> Unit,
++        onError: (ex: Exception) -> Unit
++    ) {
++        val location = try {
++            HarmonyBridge.pickSaveTarget(suggestedLocation.substringAfterLast('/'), mimeType)
++        } catch (ex: Exception) {
++            onError(ex)
++            return
++        }
++        if (location == null) {
++            onError(PlatformSaverLoader.Cancelled())
++            return
++        }
++
++        // The picker has already run, so the destination is known before the caller
++        // writes a byte. Buffering lets the transfer happen on close, which is the
++        // one point where the caller has finished and can still see a failure.
++        val buffer = object : ByteArrayOutputStream() {
++            override fun close() {
++                super.close()
++                if (!HarmonyBridge.commitSave(toByteArray()))
++                    throw IOException("Could not write to $location")
++            }
++        }
++        onLocationChosen(buffer, location)
++    }
++
++    override fun requestLoadLocation(
++        onLocationChosen: (stream: InputStream, location: String) -> Unit,
++        onError: (ex: Exception) -> Unit
++    ) {
++        val picked = try {
++            HarmonyBridge.pickAndRead()
++        } catch (ex: Exception) {
++            onError(ex)
++            return
++        }
++        if (picked == null) {
++            onError(PlatformSaverLoader.Cancelled())
++            return
++        }
++        onLocationChosen(ByteArrayInputStream(picked.data), picked.location)
++    }
++}
+\ No newline at end of file
+diff --git a/harmonyos/src/com/unciv/app/harmonyos/ImagePacker.kt b/harmonyos/src/com/unciv/app/harmonyos/ImagePacker.kt
+new file mode 100644
+index 0000000..f8ab58f
+--- /dev/null
++++ b/harmonyos/src/com/unciv/app/harmonyos/ImagePacker.kt
+@@ -0,0 +1,171 @@
++package com.unciv.app.harmonyos
++
++import com.badlogic.gdx.graphics.Texture
++import com.badlogic.gdx.tools.texturepacker.TexturePacker
++import com.badlogic.gdx.utils.Json
++import com.unciv.app.harmonyos.ImagePacker.packImages
++import com.unciv.utils.Concurrency
++import com.unciv.utils.Log
++import com.unciv.utils.debug
++import kotlinx.coroutines.Job
++import java.io.File
++import java.nio.file.Files
++import java.nio.file.attribute.BasicFileAttributes
++
++/**
++ * Entry point: _ImagePacker.[packImages]`()`_
++ *
++ * Re-packs our texture assets into atlas + png File pairs, which will be loaded by the game.
++ * With the exception of the ExtraImages folder and the Font system these are the only graphics used
++ * (The source Image folders are unused at run time except here, and in RulesetValidator when it detects this failed).
++ *
++ * RulesetValidator relies on packer failures to remove the atlas files, but write the atlas name into Atlases.json nevertheless:
++ * It detects that case and only then does a scan for corrupt images.
++ * This is fulfilled by [packImagesIfOutdated] catching and logging exceptions, and [packImagesPerMod] ignoring that.
++ *
++ * [TexturePacker] documentation is [here](https://github.com/libgdx/libgdx/wiki/Texture-packer)
++ */
++internal object ImagePacker {
++    private const val builtinImageSourcePath = ".."
++    private const val builtinAtlasDestinationPath = "."
++    private const val modsBasePath = "mods"
++    private const val imagesPathBase = "Images"
++    private const val existCheck2 = "Images.Icons"
++    private const val settingsFileName = "TexturePacker.settings"
++    private const val suffixUsingLinear = "Icons"
++    private const val atlasListFileName = "Atlases.json"
++    private val imageExtensions = listOf("png", "jpg", "jpeg")
++
++    private fun getDefaultSettings() = TexturePacker.Settings().apply {
++        // Apparently some chipsets, like NVIDIA Tegra 3 graphics chipset (used in Asus TF700T tablet),
++        // don't support non-power-of-two texture sizes - kudos @yuroller!
++        // https://github.com/yairm210/Unciv/issues/1340
++
++        /**
++         * These should be as big as possible in order to accommodate ALL the images together in one big file.
++         * Why? Because the rendering function of the main screen renders all the images consecutively, and every time it needs to switch between textures,
++         * this causes a delay, leading to horrible lag if there are enough switches.
++         * The cost of this specific solution is that the entire game.png needs be be kept in-memory constantly.
++         * Now here we come to what Fred Colon would call an Imp Arse.
++         * On the one hand, certain tilesets (ahem 5hex ahem) are really big.
++         * You wouldn't believe how hugely mindbogglingly big they are. So theoretically we should want all of their images to be together.
++         * HOWEVER certain chipsets (see https://github.com/yairm210/Unciv/issues/3330) only seem to support to up to 2048 width*height so this is maximum we can have.
++         * Practically this means that big custom tilesets will have to reload the texture a lot when covering the map and so the
++         *    panning on the map will tend to lag a lot :(
++         *
++         *    TL;DR this should be 2048.
++         */
++        maxWidth = 2048
++        maxHeight = 2048
++
++        // Trying to disable the subdirectory combine lead to even worse results. Don't.
++        combineSubdirectories = true
++        pot = true  // powers of two only for width/height, default anyway, repeat for clarity
++        fast = true  // with pot on this just sorts by width
++        // settings.rotation - do not set. Allows rotation, potentially packing tighter.
++        //      Proper rendering is mostly automatic - except borders which overwrite rotation.
++
++        // Set some additional padding and enable duplicatePadding to prevent image edges from bleeding into each other due to mipmapping
++        paddingX = 8
++        paddingY = 8
++        duplicatePadding = true
++        filterMin = Texture.TextureFilter.MipMapLinearLinear
++        filterMag = Texture.TextureFilter.MipMapLinearLinear // This is changed to Linear if the folder name ends in `Icons` - see `suffixUsingLinear`
++    }
++
++    fun packImages(isRunFromJAR: Boolean, dataDirectory: String) {
++        val startTime = System.currentTimeMillis()
++
++        val packingJobs = ArrayList<()->Unit>()
++
++        // Scan for Image folders and build one atlas each
++        if (!isRunFromJAR)
++            packingJobs.add {
++                packImagesPerMod(builtinImageSourcePath, builtinAtlasDestinationPath, getDefaultSettings())
++            }
++
++
++        // pack for mods
++        val modDirectory = File(dataDirectory, modsBasePath)
++        if (modDirectory.exists()) {
++            for (mod in modDirectory.listFiles()!!) {
++                if (mod.isHidden) continue
++                val job = {
++                    try {
++                        packImagesPerMod(mod.path, mod.path, getDefaultSettings())
++                    } catch (ex: Throwable) {
++                        var innerException = ex
++                        while (innerException.cause != null && innerException.cause !== innerException) innerException =
++                            innerException.cause!!
++                        if (innerException === ex)
++                            Log.error("Exception in ImagePacker for mod ${mod.name}: ${ex.message}")
++                        else
++                            Log.error("Exception in ImagePacker for mod ${mod.name}: ${ex.message} (${innerException.message})")
++                    }
++                }
++                packingJobs.add(job)
++            }
++        }
++        Concurrency.parallelize(packingJobs, true)
++
++        val texturePackingTime = System.currentTimeMillis() - startTime
++        debug("Packing textures - %sms", texturePackingTime)
++    }
++
++    // Scan multiple image folders and generate an atlas for each - if outdated
++    fun packImagesPerMod(input: String, output: String, defaultSettings: TexturePacker.Settings = getDefaultSettings()) {
++        val baseDir = File(input)
++        if (!File(baseDir, imagesPathBase).exists() && !File(baseDir, existCheck2).exists()) return  // So we don't run this from within a fat JAR
++        val atlasList = mutableListOf<String>()
++        for ((file, packFileName) in imageFolders(baseDir)) {
++            atlasList += packFileName
++            defaultSettings.filterMag = if (file.endsWith(suffixUsingLinear))
++                Texture.TextureFilter.Linear
++            else Texture.TextureFilter.MipMapLinearLinear
++            packImagesIfOutdated(defaultSettings, file, output, packFileName)
++        }
++        val listFile = File(output, atlasListFileName)
++        if (atlasList.isEmpty()) listFile.delete()
++        else listFile.writeText(atlasList.sorted().joinToString(",","[","]"))
++    }
++
++    // Process one Image folder, checking for atlas older than contained images first
++    private fun packImagesIfOutdated(defaultSettings: TexturePacker.Settings, input: String, output: String, packFileName: String) {
++        fun File.listTree(): Sequence<File> = when {
++            this.isFile -> sequenceOf(this)
++            this.isDirectory -> this.listFiles()!!.asSequence().flatMap { it.listTree() }
++            else -> emptySequence()
++        }
++
++        // Check if outdated
++        val atlasFile = File(output, "$packFileName.atlas")
++        if (atlasFile.exists() && File(output, "$packFileName.png").exists()) {
++            val atlasModTime = atlasFile.lastModified()
++            if (File(input).listTree().none {
++                val attr: BasicFileAttributes = Files.readAttributes(it.toPath(), BasicFileAttributes::class.java)
++                val createdAt: Long = attr.creationTime().toMillis()
++                    (it.extension in imageExtensions || it.name == "TexturePacker.settings")
++                        && (it.lastModified() > atlasModTime || createdAt > atlasModTime)
++            }) return
++        }
++
++        // An image folder can optionally have a TexturePacker settings file
++        val settingsFile = File(input, settingsFileName)
++        val settings = if (settingsFile.exists())
++            Json().fromJson(TexturePacker.Settings::class.java, settingsFile.reader(Charsets.UTF_8))
++        else defaultSettings
++
++        TexturePacker.process(settings, input, output, packFileName)
++    }
++
++    // Iterator providing all Image folders to process with the destination atlas name
++    private data class ImageFolderResult(val folder: String, val atlasName: String)
++    private fun imageFolders(parent: File) = sequence {
++        for (folder in parent.listFiles()!!) {
++            if (!folder.isDirectory) continue
++            if (folder.nameWithoutExtension != imagesPathBase) continue
++            val atlasName = if (folder.name == imagesPathBase) "game" else folder.extension
++            yield(ImageFolderResult(folder.path, atlasName))
++        }
++    }
++}
+diff --git a/harmonyos/src/com/unciv/app/harmonyos/NativeLoader.kt b/harmonyos/src/com/unciv/app/harmonyos/NativeLoader.kt
+new file mode 100644
+index 0000000..fb2f8d4
+--- /dev/null
++++ b/harmonyos/src/com/unciv/app/harmonyos/NativeLoader.kt
+@@ -0,0 +1,23 @@
++package com.unciv.app.harmonyos
++
++import com.badlogic.gdx.utils.SharedLibraryLoader
++
++/** Called by the native bootstrap before the game's own classes exist.
++ *
++ *  `System.load` is `@CallerSensitive`: invoked straight from JNI there is no Java
++ *  caller frame, so the library binds to the bootstrap classloader and the game's
++ *  classes cannot see its symbols. Going through this object gives it a caller. */
++object NativeLoader {
++
++    @JvmStatic
++    fun load(path: String) {
++        System.load(path)
++    }
++
++    /** Tells gdx's loader the library is already resident, so it will not extract a
++     *  second copy into java.io.tmpdir - the sandbox is writable but not executable. */
++    @JvmStatic
++    fun markLoaded(libraryName: String) {
++        SharedLibraryLoader.setLoaded(libraryName)
++    }
++}
+\ No newline at end of file
+diff --git a/settings.gradle.kts b/settings.gradle.kts
+index 5c926fd..b412a56 100644
+--- a/settings.gradle.kts
++++ b/settings.gradle.kts
+@@ -12,6 +12,13 @@ pluginManagement {
+ 
+ include("desktop", "core", "tests", "server")
+ 
++// HarmonyOS port is opt-in so ordinary builds need neither the SDL3 backend nor its
++// LWJGL 3.4 dependencies. The backend lives outside the Unciv tree.
++if (providers.gradleProperty("harmonyos").isPresent) {
++    include("harmonyos", "gdx-backend-sdl3")
++    project(":gdx-backend-sdl3").projectDir = File(settingsDir, "../gdx-backend-sdl3")
++}
++
+ // Browser support is opt-in so ordinary builds do not bootstrap browser toolchains.
+ if (providers.gradleProperty("web").isPresent) {
+     apply(from = "web/bootstrap.settings.gradle.kts")
